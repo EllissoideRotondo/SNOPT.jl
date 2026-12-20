@@ -738,6 +738,7 @@ end
 # ---------------------------------------------------------------------------
 @testset "HS71 (nonlinearly constrained)" begin
     ws = make_ws()
+    @test SNOPT.dual_infeasibility(ws) == 0.0
     events = NamedTuple[]
     progress = event -> begin push!(events, event); true end
 
@@ -807,6 +808,8 @@ end
     @test any(event -> event.kind === :objective, events)
     @test any(event -> event.kind === :constraint && length(event.c) == 2, events)
     @test J.nzval == original_jnz
+    # The solve met the default `Major optimality tolerance` of 1e-6.
+    @test 0.0 < SNOPT.dual_infeasibility(ws) <= 1e-6
 end
 
 @testset "HS71 with SnoptC (combined callback)" begin
@@ -1367,4 +1370,194 @@ end
     @test stops_c.events[end].n == 4
     @test stops_c.events[end].m == 2
     @test SNOPT.active_snopt_callback_count() == 0
+end
+
+# One model evaluation gives the objective, the constraints and their derivatives.
+function hs71_all(g, c, vals, x)
+    g === nothing || hs71_grad!(g, x)
+    c === nothing || hs71_con!(c, x)
+    vals === nothing || hs71_jac!(vals, x)
+    return hs71_obj(x)
+end
+
+@testset "Combined objective and gradient function, combined constraint function (SnoptB)" begin
+    reference = solve_hs71()
+    ws = make_ws()
+    J = hs71_sparsity()
+    fg_calls = Bool[]
+    cj_calls = Tuple{Bool, Bool}[]
+    events = NamedTuple[]
+    eval_fg = (g, x) -> begin
+        push!(fg_calls, g === nothing)
+        g === nothing || hs71_grad!(g, x)
+        return hs71_obj(x)
+    end
+    eval_cj = (c, vals, x) -> begin
+        push!(cj_calls, (c === nothing, vals === nothing))
+        c === nothing || hs71_con!(c, x)
+        vals === nothing || hs71_jac!(vals, x)
+        return
+    end
+    progress = event -> begin push!(events, event); true end
+    objfun = make_objfun(eval_fg, ws; callback = progress)
+    confun = make_confun(eval_cj, J, ws; callback = progress)
+    prob = make_constrained_prob(
+        ws, [1.0, 5.0, 5.0, 1.0], ones(4), 5 * ones(4),
+        [25.0, 40.0], [1e20, 40.0], objfun, confun, J
+    )
+    @test snoptb!(prob) == 1
+    @test prob.x[1:4] ≈ reference.x atol = 1e-8
+    @test prob.obj_val ≈ reference.objective atol = 1e-8
+    # SNOPT requests values alone at line-search points and both elsewhere.
+    @test any(fg_calls) && !all(fg_calls)
+    @test (false, true) in cj_calls && (false, false) in cj_calls
+    @test !((true, true) in cj_calls)
+    @test count(event -> event.kind === :objective, events) == length(fg_calls)
+    @test count(event -> event.kind === :constraint, events) ==
+          count(call -> !call[1], cj_calls)
+    @test SNOPT.active_snopt_callback_count() == 0
+end
+
+@testset "One function for objective, constraints and derivatives (SnoptC)" begin
+    reference = solve_hs71()
+    ws = make_ws()
+    J = hs71_sparsity()
+    calls = NTuple{3, Bool}[]
+    events = NamedTuple[]
+    eval_all = (g, c, vals, x) -> begin
+        push!(calls, (g === nothing, c === nothing, vals === nothing))
+        return hs71_all(g, c, vals, x)
+    end
+    usrfun = make_usrfun_c(eval_all, J, ws;
+                           callback = event -> begin push!(events, event); true end)
+    prob = make_constrained_prob_c(
+        ws, [1.0, 5.0, 5.0, 1.0], ones(4), 5 * ones(4),
+        [25.0, 40.0], [1e20, 40.0], usrfun, J
+    )
+    @test snoptc!(prob) == 1
+    @test prob.x[1:4] ≈ reference.x atol = 1e-8
+    @test prob.obj_val ≈ reference.objective atol = 1e-8
+    values_only = (true, false, true)
+    derivatives_only = (false, true, false)
+    everything = (false, false, false)
+    @test all(call -> call in (values_only, derivatives_only, everything), calls)
+    @test everything in calls
+    @test count(event -> event.kind === :combined, events) ==
+          count(call -> !call[2], calls)
+    @test SNOPT.active_snopt_callback_count() == 0
+end
+
+@testset "Combined functions: error and stop request" begin
+    J = hs71_sparsity()
+    bounds = ([1.0, 5.0, 5.0, 1.0], ones(4), 5 * ones(4), [25.0, 40.0], [1e20, 40.0])
+
+    ws = make_ws()
+    usrfun = make_usrfun_c((g, c, vals, x) -> error("model boom"), J, ws)
+    prob = make_constrained_prob_c(ws, bounds..., usrfun, J)
+    @test_throws ErrorException("model boom") snoptc!(prob)
+    @test SNOPT.active_snopt_callback_count() == 0
+
+    ws = make_ws()
+    objfun = make_objfun((g, x) -> error("objective boom"), ws)
+    confun = make_confun((c, vals, x) -> hs71_all(nothing, c, vals, x), J, ws)
+    prob = make_constrained_prob(ws, bounds..., objfun, confun, J)
+    @test_throws ErrorException("objective boom") snoptb!(prob)
+
+    # A `false` from `callback` stops SnoptC at the first evaluation, for both forms.
+    for build in (
+            ws -> make_usrfun_c(hs71_all, J, ws; callback = _ -> false),
+            ws -> make_usrfun_c(hs71_obj, hs71_grad!, hs71_con!, hs71_jac!, J, ws;
+                                callback = _ -> false),
+        )
+        ws = make_ws()
+        prob = make_constrained_prob_c(ws, bounds..., build(ws), J)
+        @test snoptc!(prob) ÷ 10 == 7
+        @test SnoptResult(prob).major_itns == 0
+    end
+    @test SNOPT.active_snopt_callback_count() == 0
+end
+
+@testset "SnoptResult of a low-level problem equals the result of snopt" begin
+    reference = solve_hs71()
+    J = hs71_sparsity()
+    for build in (
+            ws -> make_constrained_prob(
+                ws, [1.0, 5.0, 5.0, 1.0], ones(4), 5 * ones(4), [25.0, 40.0],
+                [1e20, 40.0], make_objfun(hs71_obj, hs71_grad!, ws),
+                make_confun(hs71_con!, hs71_jac!, J, ws), J),
+            ws -> make_constrained_prob_c(
+                ws, [1.0, 5.0, 5.0, 1.0], ones(4), 5 * ones(4), [25.0, 40.0],
+                [1e20, 40.0],
+                make_usrfun_c(hs71_obj, hs71_grad!, hs71_con!, hs71_jac!, J, ws), J),
+        )
+        ws = make_ws()
+        prob = build(ws)
+        @test_throws ArgumentError SnoptResult(prob)
+        snopt!(prob)
+        result = SnoptResult(prob)
+        close(ws)
+        @test result.status == reference.status == SnoptStatus.Optimal
+        @test result.x ≈ reference.x atol = 1e-8
+        @test result.objective ≈ reference.objective atol = 1e-8
+        @test result.lambda ≈ reference.lambda atol = 1e-6
+        @test length(result.lambda) == 6
+        @test result.num_inf == reference.num_inf == 0
+        @test result.major_itns == reference.major_itns
+        @test result.iterations == reference.iterations
+        @test result.basis.hs == reference.basis.hs
+        @test result.memory == SnoptMemory(0, ws.leniw, ws.lenrw)
+        # The result holds copies.
+        prob.x[1] = -1.0
+        @test result.x[1] != -1.0
+    end
+end
+
+@testset "An error in a user function stops the solve at that evaluation" begin
+    # Regression: the error signal was "undefined at x", so SNOPT shortened the step
+    # and called the user functions again before the error was thrown.
+    J = hs71_sparsity()
+    bounds = ([1.0, 5.0, 5.0, 1.0], ones(4), 5 * ones(4), [25.0, 40.0], [1.0e20, 40.0])
+    calls = Ref(0)
+    count_and_fail() = (calls[] += 1) == 3 && error("user function failed")
+    objective(x) = (count_and_fail(); hs71_obj(x))
+    eval_fg(g, x) = (count_and_fail(); hs71_all(g, nothing, nothing, x))
+    eval_cj(c, vals, x) = (hs71_all(nothing, c, vals, x); nothing)
+    eval_all(g, c, vals, x) = (count_and_fail(); hs71_all(g, c, vals, x))
+    solves = (
+        ws -> snoptb!(make_constrained_prob(ws, bounds...,
+            make_objfun(objective, hs71_grad!, ws),
+            make_confun(hs71_con!, hs71_jac!, J, ws), J)),
+        ws -> snoptb!(make_constrained_prob(ws, bounds...,
+            make_objfun(eval_fg, ws), make_confun(eval_cj, J, ws), J)),
+        ws -> snoptc!(make_constrained_prob_c(ws, bounds...,
+            make_usrfun_c(objective, hs71_grad!, hs71_con!, hs71_jac!, J, ws), J)),
+        ws -> snoptc!(make_constrained_prob_c(ws, bounds...,
+            make_usrfun_c(eval_all, J, ws), J)),
+    )
+    for solve in solves
+        calls[] = 0
+        ws = make_ws()
+        @test_throws ErrorException solve(ws)
+        @test calls[] == 3
+        close(ws)
+    end
+end
+
+@testset "SnoptResult rejects a problem whose last solve threw" begin
+    J = hs71_sparsity()
+    bounds = ([1.0, 5.0, 5.0, 1.0], ones(4), 5 * ones(4), [25.0, 40.0], [1.0e20, 40.0])
+    fail = Ref(false)
+    eval_fg(g, x) = (fail[] && error("user function failed"); hs71_all(g, nothing, nothing, x))
+    eval_cj(c, vals, x) = (hs71_all(nothing, c, vals, x); nothing)
+    ws = make_ws()
+    prob = make_constrained_prob(ws, bounds..., make_objfun(eval_fg, ws),
+                                 make_confun(eval_cj, J, ws), J)
+    @test snoptb!(prob) == 1
+    @test SnoptResult(prob).status == SnoptStatus.Optimal
+    fail[] = true
+    @test_throws ErrorException snoptb!(prob)
+    @test_throws ArgumentError SnoptResult(prob)
+    # The combined form needs the workspace, not its field `iw`.
+    @test_throws ArgumentError make_confun(eval_cj, J, ws.iw)
+    close(ws)
 end

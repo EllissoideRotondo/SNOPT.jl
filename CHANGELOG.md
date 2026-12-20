@@ -1,9 +1,35 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
+
+### Added
+
+- `SNOPT.with_snopt_lock(f)` runs `f` while the task holds the lock that serializes
+  the calls into the SNOPT library, so that a package built on the low-level
+  interface can keep workspace creation, the solve and the read of the results
+  together.
+- `SNOPT.dual_infeasibility(workspace)` returns the largest dual infeasibility of the
+  last solve.
+- The documented type `SNOPT.SnoptWorkspace` is declared `public`.
+- `SnoptResult(problem)` returns the result of a solved `SnoptB` or `SnoptC` problem
+  in the type that `snopt` returns.
+- `make_usrfun_c(eval_all, J, workspace)` takes one function for the objective, the
+  constraints and their derivatives, so that a model which gives them together runs
+  one time for each point. `make_objfun(eval_fg, workspace)` and
+  `make_confun(eval_cj, J, workspace)` are the same forms for `SnoptB`.
+- `make_objfun`, `make_confun` and `make_usrfun_c` accept the workspace in place of
+  its field `iw`.
+- The method `snmemb(workspace, m, n, neJ, negCon, nnCon, nnObj, nnJac)` is
+  documented.
 
 ### Fixed
 
+- With `SnoptC`, a return value of `false` from `callback` did not stop the solve.
+  It stops the solve at the current evaluation, as it does with `SnoptB`.
+- An error in a user function did not stop the solve at once: SNOPT took the point as
+  one where the function is not defined, shortened the step and called the user
+  functions again, and the error was thrown only after the solve. The solve stops at
+  the evaluation that throws.
 - The documentation of `snlog` stated that a return value of `false` stops the solve.
   SNOPT ignores the return value of `snlog`; only `snstop` and `callback` can stop
   the solve. The documentation now also states that `snlog` replaces SNOPT's

@@ -91,14 +91,31 @@ function prepare_constraint_data(eval_con, eval_jac, lcon, ucon)
     return (length(lcon_vector), lcon_vector, ucon_vector)
 end
 
-function snopt_result(prob::SnoptB, memory::SnoptMemory)
+"""
+    SnoptResult(problem::Union{SnoptB, SnoptC}; memory = nothing)
+
+Return the result of the last solve of the low-level `problem` as a `SnoptResult`, with
+the same fields as the result of [`snopt`](@ref). The arrays are copies.
+
+Call it after [`snoptb!`](@ref), [`snoptc!`](@ref) or [`snopt!`](@ref), before
+another solve uses the workspace of `problem`; the workspace can be closed. `memory`
+is the [`SnoptMemory`](@ref) from [`snmemb`](@ref); if it is `nothing`, the field
+`memory` holds the lengths of the work arrays of the workspace, with `info = 0`.
+
+Throws an `ArgumentError` if `problem` was not solved.
+"""
+function SnoptResult(prob::Union{SnoptB, SnoptC}; memory::Union{Nothing, SnoptMemory}=nothing)
     lambda_length = prob.n + prob.nc
+    length(prob.lambda) >= lambda_length ||
+        throw(ArgumentError("the problem holds no result; solve it before SnoptResult(problem)"))
+    ws = prob.ws
+    used_memory = memory === nothing ? SnoptMemory(0, ws.leniw, ws.lenrw) : memory
     basis = SnoptBasis(copy(prob.hs), prob.nS, prob.n, prob.m_eff)
-    return SnoptResult(status_from_code(prob.status), prob.obj_val, copy(prob.x[1:prob.n]),
-                       copy(prob.lambda[1:lambda_length]),
-                       prob.ws.num_inf, prob.ws.sum_inf,
-                       prob.ws.iterations, prob.ws.major_itns, prob.ws.run_time,
-                       memory, basis)
+    return SnoptResult(status_from_code(prob.status), prob.obj_val, prob.x[1:prob.n],
+                       prob.lambda[1:lambda_length],
+                       ws.num_inf, ws.sum_inf,
+                       ws.iterations, ws.major_itns, ws.run_time,
+                       used_memory, basis)
 end
 
 function preflight_callbacks!(eval_obj, eval_grad,
@@ -306,7 +323,7 @@ function snopt_locked(eval_obj, eval_grad, x0_vector, xlow, xupp, nc,
         prob = SnoptB(ws, n, nc, m_eff, n, x, bl, bu, hs_start, J32,
                       0.0, 0, Float64[], objfun, confun, nS_start)
         snoptb!(prob; start, name, snlog, snstop)
-        return snopt_result(prob, memory)
+        return SnoptResult(prob; memory)
     finally
         free!(ws)
     end

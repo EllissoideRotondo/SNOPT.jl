@@ -9,9 +9,9 @@ Only one workspace can be open in a Julia process: [`initialize`](@ref) closes t
 previous one. [`snopt`](@ref) manages its own workspace, so this type is needed only
 for the [Low-level interface](@ref).
 
-The only public field is `iw`, the integer work array, which the callback builders
-[`make_objfun`](@ref), [`make_confun`](@ref) and [`make_usrfun_c`](@ref) take as an
-argument.
+The callback builders [`make_objfun`](@ref), [`make_confun`](@ref) and
+[`make_usrfun_c`](@ref) take the workspace as an argument. The only public field is
+`iw`, the integer work array, which the builders also accept.
 """
 mutable struct SnoptWorkspace
     status::Int
@@ -347,7 +347,7 @@ end
 """
     SnoptResult
 
-Result of [`snopt`](@ref).
+Result of [`snopt`](@ref), or of a low-level solve through `SnoptResult(problem)`.
 
 Check `status` before using `x`, for example `result.status == SnoptStatus.Optimal`.
 

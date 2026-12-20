@@ -416,6 +416,8 @@ function snoptc_locked!(prob::SnoptC, start::String, name::String, snlog, snstop
     prob.ws.iu = Int32[0]
     prob.ws.ru = [0.0]
     prob.ws.x      = copy(prob.x)
+    # A solve that throws leaves no multipliers, so `SnoptResult(prob)` rejects it.
+    prob.lambda    = Float64[]
     prob.ws.lambda = zeros(Float64, prob.n + prob.m_eff)
     pi_            = zeros(Float64, prob.m_eff)
     usrfun = prob.usrfun

@@ -169,7 +169,7 @@ julia> initialize("", "") do workspace
                g[2] = 2.0 * (x[2] - 2.0)
                return nothing
            end
-           objfun = make_objfun(objective, gradient!, workspace.iw)
+           objfun = make_objfun(objective, gradient!, workspace)
            confun = make_dummy_confun()                   # no constraints
            J = sparse(Int32[1], Int32[1], [0.0], m_eff, n)  # one entry at (1, 1)
            problem = SnoptB(workspace,
@@ -209,7 +209,7 @@ julia> initialize("", "") do workspace
            jacobian!(vals, x) = (vals[1] = 1.0)
            J = sparse(Int32[1], Int32[1], [1.0], 1, 1)
            usrfun = make_usrfun_c(objective, gradient!, constraints!, jacobian!, J,
-                                  workspace.iw)
+                                  workspace)
            problem = SnoptC(workspace,
                             1, 1, 1, 1,                  # n, nc, m_eff, nnobj
                             [0.0, 0.0],                  # x
@@ -225,6 +225,77 @@ julia> initialize("", "") do workspace
 (1, 2.0)
 ```
 
+## Share work between the objective and the constraints
+
+In many problems one model gives the objective and the constraints together: a
+trajectory optimization propagates the trajectory one time, and reads the cost and the
+constraint residuals from the same states. With four separate functions, each
+function runs the model again at the same point. The combined forms of the builders
+avoid this, because they pass every quantity that SNOPT requests at a point to one
+user function.
+
+For [`SnoptC`](@ref), `make_usrfun_c(eval_all, J, workspace)` takes one function
+`eval_all(g, c, vals, x)` that returns the objective value and writes the gradient
+into `g`, the constraint values into `c` and the Jacobian entries into `vals`. An
+argument that SNOPT does not request at this point is `nothing`, so that the function
+can skip the derivatives at a point of the line search. This is the problem of the
+section above in this form:
+
+```jldoctest snoptc_combined
+julia> using SNOPT
+
+julia> using SparseArrays
+
+julia> function eval_all(g, c, vals, x)
+           r = x[1] - 2.0                               # shared by value and gradient
+           g === nothing || (g[1] = 2.0 * r)
+           c === nothing || (c[1] = x[1])
+           vals === nothing || (vals[1] = 1.0)
+           return r^2
+       end;
+
+julia> initialize("", "") do workspace
+           J = sparse(Int32[1], Int32[1], [1.0], 1, 1)
+           usrfun = make_usrfun_c(eval_all, J, workspace)
+           problem = SnoptC(workspace, 1, 1, 1, 1, [0.0, 0.0], [-10.0, 1.0],
+                            [10.0, 1.0e20], zeros(Int32, 2), J, 0.0, 0, Float64[],
+                            usrfun)
+           snoptc!(problem)
+           result = SnoptResult(problem)
+           (result.status, round(result.x[1]; digits = 4))
+       end
+(SnoptStatus.Optimal, 2.0)
+```
+
+For [`SnoptB`](@ref), SNOPT calls the objective function and the constraint function
+separately, so the work can be shared only inside each of them:
+`make_objfun(eval_fg, workspace)` takes `eval_fg(g, x)`, and
+`make_confun(eval_cj, J, workspace)` takes `eval_cj(c, vals, x)`, with the same use of
+`nothing`. A model that gives the objective and the constraints together then runs
+two times for each point, or one time if the user functions keep the last point and
+its results.
+
+The table gives the number of calls of user functions in a solve of the Hock and
+Schittkowski problem 71 from the starting point `[1, 5, 5, 1]`, with default options.
+The solve took 6 major iterations and evaluated 8 different points.
+
+| Form | Calls of user functions |
+| --- | --- |
+| [`SnoptB`](@ref), four functions | 32 |
+| [`SnoptB`](@ref), `eval_fg` and `eval_cj` | 18 |
+| [`SnoptC`](@ref), `eval_all` | 9 |
+
+SNOPT requested values and derivatives together at 7 of the 9 calls of `eval_all`, and
+values alone at the other 2.
+
+## Read the result
+
+`SnoptResult(problem)` collects the result of a solved [`SnoptB`](@ref) or
+[`SnoptC`](@ref) problem in a [`SnoptResult`](@ref), the type that [`snopt`](@ref)
+returns: the status as a [`SnoptStatus`](@ref) value, the solution without the slack
+variables, the multipliers, the iteration counts and the basis. The arrays are copies,
+so the result stays valid after the workspace is closed.
+
 ## Callback builders
 
 SNOPT calls C functions with a fixed argument list. The builders wrap Julia
@@ -235,7 +306,10 @@ functions in functions of that form:
 | [`make_objfun`](@ref) | `eval_obj(x)`, `eval_grad(g, x)` | [`SnoptB`](@ref) |
 | [`make_confun`](@ref) | `eval_con(c, x)`, `eval_jac(vals, x)` | [`SnoptB`](@ref) |
 | [`make_dummy_confun`](@ref) | none (no constraints) | [`SnoptB`](@ref) |
-| [`make_usrfun_c`](@ref) | all four of the above | [`SnoptC`](@ref) |
+| [`make_objfun`](@ref) | `eval_fg(g, x)` | [`SnoptB`](@ref) |
+| [`make_confun`](@ref) | `eval_cj(c, vals, x)` | [`SnoptB`](@ref) |
+| [`make_usrfun_c`](@ref) | the four functions of the first two rows | [`SnoptC`](@ref) |
+| [`make_usrfun_c`](@ref) | `eval_all(g, c, vals, x)` | [`SnoptC`](@ref) |
 | [`make_usrfun_a`](@ref) | `eval_F(F, x)`, optional `eval_G(G, x)` | [`SnoptA`](@ref) |
 
 The user functions follow the [rules for callback functions](@ref "Rules for the callback functions").

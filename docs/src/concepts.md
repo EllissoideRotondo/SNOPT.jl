@@ -123,6 +123,11 @@ called while a low-level workspace is still in use. Manage a low-level workspace
 SNOPT.jl function that uses the workspace from inside a callback function while a
 solve is running: such a call throws an `ArgumentError`.
 
+A task that makes several calls on one low-level workspace, such as
+[`initialize`](@ref), a solve and the read of the results, can wrap them in
+[`SNOPT.with_snopt_lock`](@ref), so that no other task opens a workspace between
+them.
+
 ## Limits
 
 - [`snopt`](@ref) needs exact first derivatives. To let SNOPT estimate derivatives by

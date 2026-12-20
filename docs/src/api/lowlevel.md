@@ -18,6 +18,8 @@ read_options
 specs_status_message
 snmemb
 SnoptMemory
+SNOPT.dual_infeasibility
+SNOPT.with_snopt_lock
 ```
 
 ## Problem types

@@ -43,6 +43,24 @@
         end
     end
 
+    @testset "with_snopt_lock holds the lock and returns the result of f" begin
+        started = Channel{Nothing}(1)
+        pending = nothing
+        value = SNOPT.with_snopt_lock() do
+            pending = @async begin
+                put!(started, nothing)
+                SNOPT.with_snopt_lock(() -> :second)
+            end
+            take!(started)
+            yield()
+            @test !istaskdone(pending)
+            # The lock is reentrant.
+            SNOPT.with_snopt_lock(() -> :first)
+        end
+        @test value === :first
+        @test fetch(pending) === :second
+    end
+
     @testset "Workspace operations wait for the active operation" begin
         for operation in (close, SNOPT.free!,
                           ws -> SNOPT.set_option!(ws, "Major print level", 0),

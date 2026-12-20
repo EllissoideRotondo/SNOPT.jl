@@ -10,6 +10,33 @@ const _SNOPT_ACTIVE_WORKSPACE = Ref{Any}(nothing)
 const SNOPT_LOCK = ReentrantLock()
 const _SNOPT_SOLVE_ACTIVE = Ref(false)
 
+"""
+    SNOPT.with_snopt_lock(f)
+
+Run `f()` while the calling task holds the lock that serializes all calls into the
+SNOPT library, and return its result.
+
+SNOPT.jl takes this lock in each of its functions, so a single call needs no
+locking. Use `with_snopt_lock` to keep a sequence of calls on one workspace together,
+for example [`initialize`](@ref), a solve and the read of its results: another task
+that calls SNOPT.jl in between waits until `f` returns, and cannot replace the
+workspace. The lock is reentrant, so `f` may call any SNOPT.jl function.
+
+# Examples
+
+```julia
+x = SNOPT.with_snopt_lock() do
+    ws = initialize("", "")
+    try
+        # set options, solve, then read the results from `ws`
+    finally
+        close(ws)
+    end
+end
+```
+"""
+with_snopt_lock(f) = lock(f, SNOPT_LOCK)
+
 function require_idle_snopt(action::AbstractString)
     _SNOPT_SOLVE_ACTIVE[] && throw(ArgumentError(
         "$(action) cannot run during an active SNOPT solve; call it after the solve returns"))
@@ -107,6 +134,8 @@ const IW_MINOR_ITNS = 421  # iw(421): cumulative minor iterations - SNOPT 7.7 iw
 const IW_MAJOR_ITNS = 422  # iw(422): cumulative major iterations - SNOPT 7.7 iw layout
 
 const RW_RUN_TIME   = 462  # rw(462): CPU run time in seconds    - SNOPT 7.7 rw layout
+
+const RW_DUAL_INF   = 430  # rw(430): largest dual infeasibility  - SNOPT 7.7 rw layout
 
 workspace_value(ws_rw::Vector{Float64}, index::Int) =
     length(ws_rw) >= index ? max(ws_rw[index], 0.0) : 0.0
@@ -230,3 +259,16 @@ function initialize(f::Function, printfile::String, summfile::String,
         close(ws)
     end
 end
+
+"""
+    SNOPT.dual_infeasibility(workspace::SnoptWorkspace) -> Float64
+
+Return the largest dual infeasibility that SNOPT stored in `workspace` at the end of
+the last solve: the error in the optimality conditions, which SNOPT compares with
+`Major optimality tolerance`.
+
+The value is `0.0` before the first solve, and stays readable after `close`. The
+function does not wait for a solve that another task runs. During a solve, read the field
+`dual_infeasibility` of the [`SnoptStopEvent`](@ref) instead.
+"""
+dual_infeasibility(workspace::SnoptWorkspace) = workspace_value(workspace.rw, RW_DUAL_INF)

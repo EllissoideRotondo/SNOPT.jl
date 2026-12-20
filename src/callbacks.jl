@@ -262,7 +262,7 @@ function snopta_usrfun_trampoline(
                          cu_, lencu_, iu_, leniu_, ru_, lenru_)
     catch err
         callbacks !== nothing && record_active_callback_exception!(callbacks, err)
-        unsafe_store!(status_, Cint(-1))
+        unsafe_store!(status_, Cint(-2))
     end
     return
 end
@@ -279,7 +279,7 @@ function snoptb_objfun_trampoline(
                          cu_, lencu_, iu_, leniu_, ru_, lenru_)
     catch err
         callbacks !== nothing && record_active_callback_exception!(callbacks, err)
-        unsafe_store!(mode_, Cint(-1))
+        unsafe_store!(mode_, Cint(-2))
     end
     return
 end
@@ -297,7 +297,7 @@ function snoptb_confun_trampoline(
                          cu_, lencu_, iu_, leniu_, ru_, lenru_)
     catch err
         callbacks !== nothing && record_active_callback_exception!(callbacks, err)
-        unsafe_store!(mode_, Cint(-1))
+        unsafe_store!(mode_, Cint(-2))
     end
     return
 end
@@ -317,7 +317,7 @@ function snoptc_usrfun_trampoline(
                          cu_, lencu_, iu_, leniu_, ru_, lenru_)
     catch err
         callbacks !== nothing && record_active_callback_exception!(callbacks, err)
-        unsafe_store!(status_, Cint(-1))
+        unsafe_store!(mode_, Cint(-2))
     end
     return
 end
@@ -707,13 +707,15 @@ function make_snstop(callback)
 end
 
 """
+    make_objfun(eval_obj, eval_grad, workspace; callback = nothing)
     make_objfun(eval_obj, eval_grad, ws_iw; callback = nothing)
 
 Wrap `eval_obj(x)` and `eval_grad(g, x)` in the objective function of a
 [`SnoptB`](@ref) problem.
 
 `eval_obj(x)` returns the objective value; `eval_grad(g, x)` writes every entry of the
-gradient into `g`. Pass the integer work array `workspace.iw` as `ws_iw`.
+gradient into `g`. `workspace` is the [`SNOPT.SnoptWorkspace`](@ref) of the problem;
+`ws_iw` is its integer work array `workspace.iw`.
 
 If `callback` is a function, it is called after each objective evaluation with a
 `NamedTuple` with the fields `kind = :objective`, `mode`, `major_iter`, `minor_iter`,
@@ -752,7 +754,7 @@ function make_objfun(eval_obj, eval_grad,
             end
         catch err
             record_callback_exception!(state, err)
-            unsafe_store!(mode_, Cint(-1))
+            unsafe_store!(mode_, Cint(-2))
         end
         return
     end
@@ -765,7 +767,69 @@ function make_objfun(eval_obj, eval_grad, log_fn::Function,
                        callback=legacy_progress_callback(log_fn))
 end
 
+make_objfun(eval_obj, eval_grad, workspace::SnoptWorkspace; callback=nothing) =
+    make_objfun(eval_obj, eval_grad, workspace.iw; callback)
+
 """
+    make_objfun(eval_fg, workspace; callback = nothing)
+
+Wrap one function for the objective value and its gradient in the objective function
+of a [`SnoptB`](@ref) problem, so that the two share their computations.
+
+`eval_fg(g, x)` returns the objective value. If `g` is an array, it also writes every
+entry of the gradient into `g`. `g` is `nothing` when SNOPT requests the value only.
+When SNOPT requests the gradient only, the return value is ignored.
+
+`callback` works as in the form with two functions, and is called after `eval_fg`
+returns.
+
+# Examples
+
+```julia
+function eval_fg(g, x)
+    r = x[1] - 2.0
+    g === nothing || (g[1] = 2.0 * r)
+    return r^2
+end
+objfun = make_objfun(eval_fg, workspace)
+```
+"""
+function make_objfun(eval_fg, workspace::SnoptWorkspace; callback=nothing)
+    state = SnoptCallbackState()
+    ws_iw = workspace.iw
+
+    function objfun(mode_::Ptr{Cint}, nnobj_::Ptr{Cint}, x_::Ptr{Cdouble},
+                    f_::Ptr{Cdouble}, g_::Ptr{Cdouble}, _::Ptr{Cint},
+                    _::Ptr{UInt8}, _::Ptr{Cint}, _::Ptr{Cint}, _::Ptr{Cint},
+                    _::Ptr{Cdouble}, _::Ptr{Cint})::Cvoid
+        try
+            mode  = unsafe_load(mode_)
+            0 <= mode <= 2 || return
+            nnobj = Int(unsafe_load(nnobj_))
+            x     = unsafe_wrap(Array, x_, nnobj)
+            g     = mode == 0 ? nothing : unsafe_wrap(Array, g_, nnobj)
+            f     = eval_fg(g, x)
+            # Mode 1 requests the gradient only; SNOPT keeps its own objective value.
+            mode == 1 && return
+            unsafe_store!(f_, f)
+            if callback !== nothing
+                major_itns, minor_itns = progress_iters(ws_iw)
+                event = (kind = :objective, mode = Int(mode),
+                         major_iter = major_itns, minor_iter = minor_itns,
+                         x = copy(x), f = f)
+                call_progress(callback, event) || unsafe_store!(mode_, Cint(-2))
+            end
+        catch err
+            record_callback_exception!(state, err)
+            unsafe_store!(mode_, Cint(-2))
+        end
+        return
+    end
+    return register_callback_state!(objfun, state)
+end
+
+"""
+    make_confun(eval_con, eval_jac, J, workspace; callback = nothing)
     make_confun(eval_con, eval_jac, J, ws_iw; callback = nothing)
     make_confun(eval_con, eval_jac, J)
 
@@ -773,8 +837,9 @@ Wrap `eval_con(c, x)` and `eval_jac(vals, x)` in the constraint function of a
 [`SnoptB`](@ref) problem.
 
 `eval_con(c, x)` writes every constraint value into `c`. `eval_jac(vals, x)` writes
-the Jacobian entries into `vals`, in the order of `J.nzval`. Pass the integer work
-array `workspace.iw` as `ws_iw`.
+the Jacobian entries into `vals`, in the order of `J.nzval`. `workspace` is the
+[`SNOPT.SnoptWorkspace`](@ref) of the problem; `ws_iw` is its integer work array
+`workspace.iw`.
 
 If `callback` is a function, it is called after each constraint evaluation with a
 `NamedTuple` with the fields `kind = :constraint`, `mode`, `major_iter`,
@@ -815,7 +880,7 @@ function make_confun(eval_con, eval_jac, J,
             end
         catch err
             record_callback_exception!(state, err)
-            unsafe_store!(mode_, Cint(-1))
+            unsafe_store!(mode_, Cint(-2))
         end
         return
     end
@@ -824,6 +889,71 @@ end
 
 make_confun(eval_con, eval_jac, J) =
     make_confun(eval_con, eval_jac, J, Int32[])
+
+make_confun(eval_cj, J::SparseMatrixCSC, ws_iw::Vector{Int32}; callback=nothing) =
+    throw(ArgumentError("make_confun(eval_cj, J, workspace) takes the workspace, not its field `iw`"))
+
+make_confun(eval_con, eval_jac, J, workspace::SnoptWorkspace; callback=nothing) =
+    make_confun(eval_con, eval_jac, J, workspace.iw; callback)
+
+"""
+    make_confun(eval_cj, J, workspace; callback = nothing)
+
+Wrap one function for the constraint values and their Jacobian in the constraint
+function of a [`SnoptB`](@ref) problem, so that the two share their computations.
+
+`eval_cj(c, vals, x)` writes every constraint value into `c` and the Jacobian entries
+into `vals`, in the order of `J.nzval`. `c` is `nothing` when SNOPT requests the
+Jacobian only, and `vals` is `nothing` when SNOPT requests the values only. The return
+value is ignored.
+
+`callback` works as in the form with two functions. It is called after `eval_cj`
+returns, when `c` is an array.
+
+# Examples
+
+```julia
+function eval_cj(c, vals, x)
+    c === nothing || (c[1] = x[1] * x[2])
+    vals === nothing || (vals[1] = x[2]; vals[2] = x[1])
+    return
+end
+confun = make_confun(eval_cj, J, workspace)
+```
+"""
+function make_confun(eval_cj, J, workspace::SnoptWorkspace; callback=nothing)
+    state = SnoptCallbackState()
+    ws_iw = workspace.iw
+
+    function confun(mode_::Ptr{Cint}, nncon_::Ptr{Cint}, nnjac_::Ptr{Cint},
+                    _::Ptr{Cint}, x_::Ptr{Cdouble}, c_::Ptr{Cdouble},
+                    J_::Ptr{Cdouble}, _::Ptr{Cint},
+                    _::Ptr{UInt8}, _::Ptr{Cint}, _::Ptr{Cint}, _::Ptr{Cint},
+                    _::Ptr{Cdouble}, _::Ptr{Cint})::Cvoid
+        try
+            mode  = unsafe_load(mode_)
+            0 <= mode <= 2 || return
+            nncon = Int(unsafe_load(nncon_))
+            nnjac = Int(unsafe_load(nnjac_))
+            x     = unsafe_wrap(Array, x_, nnjac)
+            c     = mode == 1 ? nothing : unsafe_wrap(Array, c_, nncon)
+            vals  = mode == 0 ? nothing : unsafe_wrap(Array, J_, nnz(J))
+            eval_cj(c, vals, x)
+            if callback !== nothing && c !== nothing
+                major_itns, minor_itns = progress_iters(ws_iw)
+                event = (kind = :constraint, mode = Int(mode),
+                         major_iter = major_itns, minor_iter = minor_itns,
+                         x = copy(x), c = copy(c))
+                call_progress(callback, event) || unsafe_store!(mode_, Cint(-2))
+            end
+        catch err
+            record_callback_exception!(state, err)
+            unsafe_store!(mode_, Cint(-2))
+        end
+        return
+    end
+    return register_callback_state!(confun, state)
+end
 
 """
     make_usrfun_a(eval_F; eval_G = nothing, callback = nothing)
@@ -872,7 +1002,7 @@ function make_usrfun_a(eval_F; eval_G=nothing, callback=nothing)
             end
         catch err
             record_callback_exception!(state, err)
-            unsafe_store!(status_, Cint(-1))
+            unsafe_store!(status_, Cint(-2))
         end
         return
     end
@@ -880,6 +1010,7 @@ function make_usrfun_a(eval_F; eval_G=nothing, callback=nothing)
 end
 
 """
+    make_usrfun_c(eval_obj, eval_grad, eval_con, eval_jac, J, workspace; callback = nothing)
     make_usrfun_c(eval_obj, eval_grad, eval_con, eval_jac, J, ws_iw; callback = nothing)
     make_usrfun_c(eval_obj, eval_grad, eval_con, eval_jac, J)
 
@@ -889,7 +1020,8 @@ Wrap the objective and constraint functions in the user function of a
 The four functions have the same form as in [`snopt`](@ref): `eval_obj(x)` returns the
 objective, `eval_grad(g, x)` writes the gradient, `eval_con(c, x)` writes the
 constraint values, and `eval_jac(vals, x)` writes the Jacobian entries in the order of
-`J.nzval`. Pass `workspace.iw` as `ws_iw`.
+`J.nzval`. `workspace` is the [`SNOPT.SnoptWorkspace`](@ref) of the problem; `ws_iw`
+is its integer work array `workspace.iw`.
 
 If `callback` is a function, it is called after each evaluation with a `NamedTuple`
 with the fields `kind = :combined`, `mode`, `major_iter`, `minor_iter`, `x`, `f` and
@@ -904,7 +1036,7 @@ function make_usrfun_c(eval_obj, eval_grad,
     function usrfun(mode_::Ptr{Cint}, nnobj_::Ptr{Cint}, nncon_::Ptr{Cint},
                     nnjac_::Ptr{Cint}, nnL_::Ptr{Cint}, negcon_::Ptr{Cint},
                     x_::Ptr{Cdouble}, fobj_::Ptr{Cdouble}, gobj_::Ptr{Cdouble},
-                    fcon_::Ptr{Cdouble}, gcon_::Ptr{Cdouble}, status_::Ptr{Cint},
+                    fcon_::Ptr{Cdouble}, gcon_::Ptr{Cdouble}, _::Ptr{Cint},
                     _::Ptr{UInt8}, _::Ptr{Cint}, _::Ptr{Cint}, _::Ptr{Cint},
                     _::Ptr{Cdouble}, _::Ptr{Cint})::Cvoid
         try
@@ -926,7 +1058,7 @@ function make_usrfun_c(eval_obj, eval_grad,
                              major_iter = major_itns, minor_iter = minor_itns,
                              x = copy(x), f = f, c = copy(c))
                     if !call_progress(callback, event)
-                        unsafe_store!(status_, Cint(-2))
+                        unsafe_store!(mode_, Cint(-2))
                         return
                     end
                 end
@@ -942,7 +1074,7 @@ function make_usrfun_c(eval_obj, eval_grad,
             end
         catch err
             record_callback_exception!(state, err)
-            unsafe_store!(status_, Cint(-1))
+            unsafe_store!(mode_, Cint(-2))
         end
         return
     end
@@ -952,6 +1084,91 @@ end
 function make_usrfun_c(eval_obj, eval_grad,
                        eval_con, eval_jac, J)
     return make_usrfun_c(eval_obj, eval_grad, eval_con, eval_jac, J, Int32[])
+end
+
+make_usrfun_c(eval_obj, eval_grad, eval_con, eval_jac, J,
+              workspace::SnoptWorkspace; callback=nothing) =
+    make_usrfun_c(eval_obj, eval_grad, eval_con, eval_jac, J, workspace.iw; callback)
+
+"""
+    make_usrfun_c(eval_all, J, workspace; callback = nothing)
+
+Wrap one function for the objective, the constraints and their derivatives in the user
+function of a [`SnoptC`](@ref) problem. SNOPT then calls user code one time for each
+point, so that a model which gives the objective and the constraints together, such as
+a trajectory propagation, runs one time.
+
+`eval_all(g, c, vals, x)` returns the objective value. It writes the gradient into
+`g`, the constraint values into `c`, and the Jacobian entries into `vals` in the order
+of `J.nzval`. An argument that SNOPT does not request is `nothing`:
+
+| SNOPT requests | `g` | `c` | `vals` | Return value |
+| --- | --- | --- | --- | --- |
+| values | `nothing` | array | `nothing` | objective |
+| derivatives | array | `nothing` | array | ignored |
+| values and derivatives | array | array | array | objective |
+
+`callback` works as in the form with four functions. It is called after `eval_all`
+returns, when `c` is an array.
+
+# Examples
+
+```julia
+function eval_all(g, c, vals, x)
+    g === nothing || (g[1] = 2.0 * (x[1] - 2.0))
+    c === nothing || (c[1] = x[1])
+    vals === nothing || (vals[1] = 1.0)
+    return (x[1] - 2.0)^2
+end
+usrfun = make_usrfun_c(eval_all, J, workspace)
+```
+"""
+function make_usrfun_c(eval_all, J, workspace::SnoptWorkspace; callback=nothing)
+    state = SnoptCallbackState()
+    ws_iw = workspace.iw
+
+    function usrfun(mode_::Ptr{Cint}, nnobj_::Ptr{Cint}, nncon_::Ptr{Cint},
+                    _::Ptr{Cint}, nnL_::Ptr{Cint}, negcon_::Ptr{Cint},
+                    x_::Ptr{Cdouble}, fobj_::Ptr{Cdouble}, gobj_::Ptr{Cdouble},
+                    fcon_::Ptr{Cdouble}, gcon_::Ptr{Cdouble}, _::Ptr{Cint},
+                    _::Ptr{UInt8}, _::Ptr{Cint}, _::Ptr{Cint}, _::Ptr{Cint},
+                    _::Ptr{Cdouble}, _::Ptr{Cint})::Cvoid
+        try
+            mode   = Int(unsafe_load(mode_))
+            0 <= mode <= 2 || return
+            nnobj  = Int(unsafe_load(nnobj_))
+            nncon  = Int(unsafe_load(nncon_))
+            nnL    = Int(unsafe_load(nnL_))
+            negcon = Int(unsafe_load(negcon_))
+            x      = unsafe_wrap(Array, x_, nnL)
+            if mode == 0
+                g = vals = nothing
+            else
+                negcon == nnz(J) || throw(DimensionMismatch(
+                    "SNOPT-C passed negcon=$negcon but J has $(nnz(J)) nonzeros; " *
+                    "Jacobian sparsity pattern is inconsistent"))
+                g    = unsafe_wrap(Array, gobj_, nnobj)
+                vals = unsafe_wrap(Array, gcon_, negcon)
+            end
+            c = mode == 1 ? nothing : unsafe_wrap(Array, fcon_, nncon)
+            f = eval_all(g, c, vals, x)
+            # Mode 1 requests the derivatives only; SNOPT keeps its own objective value.
+            mode == 1 && return
+            unsafe_store!(fobj_, f)
+            if callback !== nothing
+                major_itns, minor_itns = progress_iters(ws_iw)
+                event = (kind = :combined, mode = mode,
+                         major_iter = major_itns, minor_iter = minor_itns,
+                         x = copy(x), f = f, c = copy(c))
+                call_progress(callback, event) || unsafe_store!(mode_, Cint(-2))
+            end
+        catch err
+            record_callback_exception!(state, err)
+            unsafe_store!(mode_, Cint(-2))
+        end
+        return
+    end
+    return register_callback_state!(usrfun, state)
 end
 
 """

@@ -24,6 +24,15 @@ function validate_snmemb_dimensions(m::Integer, n::Integer, neJ::Integer,
     return nothing
 end
 
+"""
+    snmemb(workspace, m, n, neJ, negCon, nnCon, nnObj, nnJac) -> SnoptMemory
+
+Return the minimum workspace sizes for the given problem dimensions, with the options
+that are set in the open `workspace`. The workspace stays open.
+
+Use this form when the options are set with [`set_option!`](@ref). Then close
+`workspace` and call [`initialize`](@ref) with the returned sizes.
+"""
 function snmemb(ws::SnoptWorkspace, m::Integer, n::Integer, neJ::Integer,
                 negCon::Integer, nnCon::Integer, nnObj::Integer,
                 nnJac::Integer)

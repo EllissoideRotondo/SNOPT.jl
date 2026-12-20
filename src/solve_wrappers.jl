@@ -64,6 +64,8 @@ end
 
 function snoptb_problem_locked!(prob::SnoptB, start::String, name::String, snlog, snstop)
     require_open_workspace(prob.ws, "snoptb!")
+    # A solve that throws leaves no multipliers, so `SnoptResult(prob)` rejects it.
+    prob.lambda = Float64[]
     nc    = prob.nc
     nnCon = nc
     nnJac = nc > 0 ? prob.n : 0

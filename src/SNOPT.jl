@@ -154,7 +154,7 @@ export snopt_no_progress
 export SnoptStatus
 # `public` is a keyword from Julia 1.11 on; Julia 1.10 cannot parse it.
 @static if VERSION >= v"1.11.0-DEV.469"
-    eval(Meta.parse("public status_from_code, has_snopt"))
+    eval(Meta.parse("public status_from_code, has_snopt, with_snopt_lock, dual_infeasibility, SnoptWorkspace"))
 end
 export specs_status_message
 
