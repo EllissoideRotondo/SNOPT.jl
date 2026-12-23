@@ -10,8 +10,8 @@ carry the same copy of this file.
   high-level entry point; `SnoptA`, `SnoptB`, `SnoptC` with `snopta!`, `snoptb!`,
   `snoptc!` are the low-level interface.
 - **OptimizationSNOPT.jl** connects SNOPT.jl to Optimization.jl through
-  `SnoptOptimizer`. Its `Project.toml` has `[sources] SNOPT = {path = "../SNOPT.jl"}`,
-  so local work always uses the sibling checkout.
+  `SnoptOptimizer`. It uses the released SNOPT.jl; to test it against the sibling
+  checkout, run `Pkg.develop(path = "../SNOPT.jl")` in a temporary environment.
 - SNOPT is commercial. Neither repository contains the library. Set `SNOPTDIR` to its
   directory; `SNOPT.has_snopt()` reports whether it loaded.
 
@@ -111,22 +111,16 @@ Writing rules:
 | --- | --- | --- |
 | SNOPT.jl `CI.yml`, `Documentation.yml` | GitHub-hosted | none; renders and deploys the manual |
 | SNOPT.jl `snopt.selfhosted.yml` | self-hosted, label `snopt` | `/opt/snopt`; solver tests and doctests |
-| OptimizationSNOPT.jl `CI.yml`, `Documentation.yml` | self-hosted, labels `deimos`, `snopt` | `/usr/lib` |
+| OptimizationSNOPT.jl `CI.yml`, `Documentation.yml` | GitHub-hosted | none; tests without the solver, renders and deploys the manual |
 
 A push to `main` deploys the `dev` manual of each package to GitHub Pages.
 
 ## Releases
 
 - The version is in `Project.toml`; SNOPT.jl also records changes in `CHANGELOG.md`.
-- Both packages are registered in the private registry `Local`
-  (`EllissoideRotondo/Registry.jl`) with LocalRegistry.jl:
-  `using LocalRegistry; register(pwd(); registry = "Local")`.
 - For the General registry, register SNOPT.jl first; OptimizationSNOPT.jl depends on
   it. The first version of a new package must be `0.0.1`, `0.1.0`, `1.0.0` or
   `X.0.0`. The name `SNOPT` needs the "name similarity is okay" override.
-- If a version is already in `Local` but not yet in General, a new commit changes its
-  tree hash. Update `git-tree-sha1` in `Local` to the new `HEAD^{tree}`, or release a
-  new version.
 
 ## Before completion
 

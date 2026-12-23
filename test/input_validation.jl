@@ -97,8 +97,7 @@ end
 end
 
 @testset "SnoptStatus values are the SNOPT 7.7 status codes" begin
-    # Given the codes listed in section 8.6 and the snOptA INFO summary of the guide,
-    # when the enum is converted to integers, then it holds exactly those codes.
+    # The codes are those of section 8.6 and of the snOptA INFO summary of the guide.
     guide_codes = [1, 2, 3, 5, 6, 11:16..., 21, 22, 31:34..., 41:45..., 51, 52, 56,
                    61:63..., 71:74..., 81:84..., 91, 92, 141, 142]
     @test collect(Int.(instances(SnoptStatus.T))) == [0; guide_codes]
